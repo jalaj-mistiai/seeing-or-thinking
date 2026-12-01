@@ -70,3 +70,42 @@ The harness imports nothing from transformers/vllm/torch.
 
 ## Out of scope
 Real models, CLI, GCS sync, dataset versioning (spec 0002), Qwen (spec 0003).
+
+## Decisions (v2, answers to the stage-2 review)
+a. Rows carry `run_id` only. Full metadata lives once in run_info.json.
+b. Scoring stays in the harness: `write_prediction(sample, result, correct: bool)`.
+   The store writes it and never recomputes it.
+c. Replace the grep check with a test: in a subprocess, `import vlmlab.harness,
+   vlmlab.runstore, vlmlab.data, vlmlab.parsing, vlmlab.backends.fake`, then assert
+   none of torch / transformers / vllm is in sys.modules. Comments may mention them.
+d. The harness calls `store.start_run(meta)` first. meta = {backend: backend.run_info(),
+   gen_config: asdict(cfg), n_samples, warmup, dataset: optional str param}.
+   The store writes meta as run_info.json.
+e. `load()` is the caller's job, before harness.run. The base class stores
+   `self.model_id` in load(); run_info() raises RuntimeError if not loaded.
+   FakeBackend.load accepts any id (default "fake").
+f. Add `Prepared` to types.py: sample_id, payload (Any), t_proc, n_input_tokens,
+   n_visual_tokens. prepare() returns Prepared; generate() copies these into Result.
+g. Lazy registry in backends/__init__.py: `_BACKENDS = {"fake": "vlmlab.backends.fake:FakeBackend"}`.
+   get_backend(name) imports on demand; list_backends() returns the keys.
+   Adding a model = one file + one line in this map. No decorator.
+h. metrics.json = {n, n_correct, accuracy, mean_t_total}. A None answer counts as wrong.
+   predictions.jsonl = full record (all Sample + Result fields, correct, run_id).
+   results.csv = flat: run_id, sample_id, slice, gold, answer, correct, n_input_tokens,
+   n_visual_tokens, n_output_tokens, t_proc, ttft, t_total, peak_mem_gb (no raw_text).
+i. Signature: `extract_answer(raw_text, options)` -> parse_mcq(text, valid_letters),
+   where valid = the first len(options) letters. Order:
+   (1) remove complete <think>...</think>; if an unclosed <think> remains -> None;
+   (2) "answer is X" / "Answer: X" -> take the LAST such match;
+   (3) the whole reply is one valid letter, with optional ( ) . : ** -> that letter;
+   (4) otherwise None. A bare leading word like "A man..." or "I think..." -> None.
+   Tests must cover: "A man is walking" -> None, "I think the answer is C" -> C,
+   two "answer is" phrases -> the last one, unclosed <think> -> None, a letter outside
+   the valid range -> None.
+j. Warm-up runs on the first min(warmup, n) samples and is discarded. The main pass
+   then runs all n samples.
+k. run_id = "<YYYYmmdd-HHMMSS>_<backend>_<4 random hex>". If the dir exists, raise.
+   (Spec 0002 adds the git sha and config hash.)
+l. load_samples(path): one JSON object per line with Sample's fields. A relative
+   media_path is resolved against the jsonl file's directory. Add a small test.
+m. Seeding is the backend's job: apply cfg.seed in generate(). FakeBackend ignores it.
